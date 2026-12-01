@@ -344,22 +344,26 @@ class AwardInput(Intake):
         min_length=1,
     )
     field_4: str | None = Field(
-        alias='颁奖顺序',
+        alias='奖项类型',
         default=None,
     )
     field_5: str | None = Field(
-        alias='登记编号',
+        alias='颁奖顺序',
         default=None,
     )
     field_6: str | None = Field(
-        alias='负责人',
+        alias='登记编号',
         default=None,
     )
     field_7: str | None = Field(
-        alias='生效版本',
+        alias='负责人',
         default=None,
     )
     field_8: str | None = Field(
+        alias='生效版本',
+        default=None,
+    )
+    field_9: str | None = Field(
         alias='备注说明',
         default=None,
     )
@@ -653,6 +657,78 @@ class LegacyInput(Intake):
     )
 
 
+class WindRuleInput(Intake):
+    '赛务组在短跑风速规则中核对适用范围和风速上限，由负责人执行确认规则。'
+    field_1: str = Field(
+        alias='风速上限',
+        min_length=1,
+    )
+    field_2: str | None = Field(
+        alias='适用范围',
+        default=None,
+    )
+    field_3: str | None = Field(
+        alias='生效状态',
+        default=None,
+    )
+    field_4: str | None = Field(
+        alias='登记编号',
+        default=None,
+    )
+    field_5: str | None = Field(
+        alias='负责人',
+        default=None,
+    )
+    field_6: str | None = Field(
+        alias='生效版本',
+        default=None,
+    )
+    field_7: str | None = Field(
+        alias='备注说明',
+        default=None,
+    )
+
+
+class WindReceiptInput(Intake):
+    '裁判组在风速回执中核对关联场次、关联成绩和风速读数，由负责人执行确认回执。'
+    field_1: str = Field(
+        alias='关联场次',
+        min_length=1,
+    )
+    field_2: str = Field(
+        alias='关联成绩',
+        min_length=1,
+    )
+    field_3: str = Field(
+        alias='风速读数',
+        min_length=1,
+    )
+    field_4: str | None = Field(
+        alias='回执类型',
+        default=None,
+    )
+    field_5: str | None = Field(
+        alias='测量时间',
+        default=None,
+    )
+    field_6: str | None = Field(
+        alias='登记编号',
+        default=None,
+    )
+    field_7: str | None = Field(
+        alias='负责人',
+        default=None,
+    )
+    field_8: str | None = Field(
+        alias='生效版本',
+        default=None,
+    )
+    field_9: str | None = Field(
+        alias='备注说明',
+        default=None,
+    )
+
+
 PAYLOADS = {
     'sport_event': SportEventInput,
     'venue_plan': VenuePlanInput,
@@ -672,4 +748,6 @@ PAYLOADS = {
     'certificate': CertificateInput,
     'summary': SummaryInput,
     'legacy': LegacyInput,
+    'wind_rule': WindRuleInput,
+    'wind_receipt': WindReceiptInput,
 }

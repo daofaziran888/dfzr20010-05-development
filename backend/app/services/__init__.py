@@ -20,6 +20,8 @@ from app.services.contingency import ContingencyService
 from app.services.certificate import CertificateService
 from app.services.summary import SummaryService
 from app.services.legacy import LegacyService
+from app.services.wind_rule import WindRuleService
+from app.services.wind_receipt import WindReceiptService
 
 SERVICES: dict[str, BaseModuleService] = {
     "sport_event": SportEventService(),
@@ -40,6 +42,8 @@ SERVICES: dict[str, BaseModuleService] = {
     "certificate": CertificateService(),
     "summary": SummaryService(),
     "legacy": LegacyService(),
+    "wind_rule": WindRuleService(),
+    "wind_receipt": WindReceiptService(),
 }
 
 

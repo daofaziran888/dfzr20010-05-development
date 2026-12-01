@@ -29,7 +29,8 @@ def fresh_store(tmp_path):
             "athlete", "award", "certificate", "contingency", "equipment",
             "legacy", "match_slot", "media_broadcast", "protest", "ranking",
             "referee", "score_entry", "sport_event", "summary", "team_roster",
-            "timeline", "venue_plan", "volunteer",
+            "timeline", "venue_plan", "volunteer", "wind_rule", "wind_receipt",
+            "record_eligibility",
         ]
         for n in names:
             importlib.reload(importlib.import_module(f"app.services.{n}"))
@@ -423,3 +424,248 @@ class TestSportEventChain:
         assert slot is not None
         assert slot.get("status") == "已撤回"
         assert slot.get("abnormal") is True
+
+
+class TestWindRecordEligibility:
+    """短跑风速上限、风速回执与纪录奖核定的端到端规则。"""
+
+    def _publish_sprint_match(self):
+        from app.services.match_slot import MatchSlotService
+        svc = MatchSlotService()
+        match, _ = svc.create_entry({
+            "所属赛项": "男子100米",
+            "比赛时间": "2026-09-02",
+            "对阵双方": "风速核定组",
+            "场地名称": "主体育场",
+            "裁判安排": "孙裁判",
+        })
+        assert match is not None
+        result, msg = svc.run_action(match["id"], "发布赛程")
+        assert result is not None, msg
+        return match
+
+    def _confirm_score(self, score_value: str, reg_no: str) -> dict:
+        from app.services.score_entry import ScoreEntryService
+        svc = ScoreEntryService()
+        entry, missing = svc.create_entry({
+            "对应场次": "男子100米",
+            "参赛方": "王飞人",
+            "得分": score_value,
+            "登记编号": reg_no,
+        })
+        assert entry is not None, missing
+        result, msg = svc.run_action(entry["id"], "录入成绩")
+        assert result is not None, msg
+        return result
+
+    def _record_award(self, name: str = "男子100米纪录奖", obj: str = "王飞人"):
+        from app.services.award import AwardService
+        svc = AwardService()
+        entry, missing = svc.create_entry({
+            "奖项名称": name,
+            "奖项类型": "纪录奖",
+            "奖励类别": "纪录奖",
+            "颁发对象": obj,
+        })
+        assert entry is not None, missing
+        return svc, entry
+
+    def test_17_default_limit_is_2_0_and_rule_update_takes_effect(self, fresh_store):
+        from app.services.wind_rule import WindRuleService
+        assert WindRuleService.current_limit() == 2.0
+
+        svc = WindRuleService()
+        rule, missing = svc.create_entry({"风速上限": "1.8", "备注说明": "午间补报后调整"})
+        assert rule is not None, missing
+        # 草稿规则不生效
+        assert WindRuleService.current_limit() == 2.0
+        confirmed, msg = svc.run_action(rule["id"], "确认规则")
+        assert confirmed is not None, msg
+        assert WindRuleService.current_limit() == 1.8
+
+    def test_18_missing_wind_receipt_holds_supplement_rank_award_unaffected(self, fresh_store):
+        from app.services.award import AwardService
+        from app.services.record_eligibility import evaluate_record_eligibility
+        from app.store import store
+
+        self._publish_sprint_match()
+        score = self._confirm_score("9.81", "SCOR-981")
+        assert score["status"] == "已确认"
+
+        # 名次照常有效：王飞人在男子100米的排名记录保持已确认
+        rankings = store.cross_read("ranking")
+        wang_ranks = [
+            r for r in rankings
+            if (r.get("计算依据") or "").strip() == "男子100米"
+            and (r.get("排名规则") or "").strip() == "王飞人"
+        ]
+        assert wang_ranks
+        assert all(r.get("status") == "已确认" for r in wang_ranks)
+
+        # 无回执：核定结论为保留补件
+        decision = evaluate_record_eligibility("男子100米", "王飞人")
+        assert decision.eligible is None
+        assert decision.wind_limit == 2.0
+        assert "风速回执" in decision.reason
+
+        # 纪录奖确认被拦下，保留下一步需要的补件
+        award_svc, award = self._record_award()
+        result, msg = award_svc.run_action(award["id"], "确认奖项")
+        assert result is None
+        assert "风速回执" in msg
+        stored = store.find("award", award["id"])
+        assert stored["status"] != "已确认"
+        assert stored["record_pending_documents"]
+        assert stored["pending"] is True
+
+        # 普通名次奖不看风速，照常颁发
+        rank_svc = RankAwardHelper.create()
+        rank_award, missing = rank_svc.create_entry({
+            "奖项名称": "男子100米亚军",
+            "奖项类型": "名次奖",
+            "奖励类别": "银牌",
+            "颁发对象": "李快跑",
+        })
+        assert rank_award is not None, missing
+        confirmed, msg = rank_svc.run_action(rank_award["id"], "确认奖项")
+        assert confirmed is not None, msg
+        assert confirmed["status"] == "已确认"
+
+    def test_19_late_receipt_wind_1_9_over_limit_1_8_rejects_record_award(self, fresh_store):
+        from app.services.wind_receipt import WindReceiptService
+        from app.services.wind_rule import WindRuleService
+        from app.store import store
+
+        self._publish_sprint_match()
+        self._confirm_score("9.81", "SCOR-981")
+
+        # 午间补报：上限由 2.0 改为 1.8
+        rule_svc = WindRuleService()
+        rule, _ = rule_svc.create_entry({"风速上限": "1.8", "备注说明": "午间补报调整"})
+        rule_svc.run_action(rule["id"], "确认规则")
+        assert WindRuleService.current_limit() == 1.8
+
+        # 送入风速 1.9 的后补回执并确认
+        receipt_svc = WindReceiptService()
+        receipt, missing = receipt_svc.create_entry({
+            "关联场次": "男子100米",
+            "关联成绩": "SCOR-981",
+            "风速读数": "1.9",
+            "回执类型": "后补",
+            "测量时间": "2026-09-02 12:30",
+        })
+        assert receipt is not None, missing
+        confirmed_receipt, msg = receipt_svc.run_action(receipt["id"], "确认回执")
+        assert confirmed_receipt is not None, msg
+
+        # 确认此前受理的纪录奖：1.9 > 1.8，依据实际适用值退回
+        award_svc, award = self._record_award()
+        result, msg = award_svc.run_action(award["id"], "确认奖项")
+        assert result is None
+        assert "超过适用上限" in msg
+        stored = store.find("award", award["id"])
+        assert stored["status"] != "已确认"
+        assert stored["record_rejected"] is True
+        assert stored["eligibility"]["wind_value"] == 1.9
+        assert stored["eligibility"]["wind_limit"] == 1.8
+
+        # 普通名次仍然有效、名次奖照常颁发
+        wang_ranks = [
+            r for r in store.cross_read("ranking")
+            if (r.get("计算依据") or "").strip() == "男子100米"
+            and (r.get("排名规则") or "").strip() == "王飞人"
+        ]
+        assert wang_ranks
+        assert all(r.get("status") == "已确认" for r in wang_ranks)
+        rank_svc = RankAwardHelper.create()
+        rank_award, _ = rank_svc.create_entry({
+            "奖项名称": "男子100米冠军名次奖",
+            "奖项类型": "名次奖",
+            "奖励类别": "金牌",
+            "颁发对象": "王飞人",
+        })
+        confirmed, msg = rank_svc.run_action(rank_award["id"], "确认奖项")
+        assert confirmed is not None, msg
+        assert confirmed["status"] == "已确认"
+
+    def test_20_wind_equal_to_limit_eligible_and_snapshot_survives_rule_change(self, fresh_store):
+        from app.services.wind_receipt import WindReceiptService
+        from app.services.wind_rule import WindRuleService
+        from app.store import store
+
+        self._publish_sprint_match()
+        self._confirm_score("9.81", "SCOR-981")
+
+        rule_svc = WindRuleService()
+        rule, _ = rule_svc.create_entry({"风速上限": "1.8"})
+        rule_svc.run_action(rule["id"], "确认规则")
+
+        # 再送一份风速恰为 1.8 的后补回执：等于上限仍可参加纪录核定
+        receipt_svc = WindReceiptService()
+        receipt, _ = receipt_svc.create_entry({
+            "关联场次": "男子100米",
+            "关联成绩": "王飞人9.81",
+            "风速读数": "1.8",
+            "回执类型": "后补",
+        })
+        ok, msg = receipt_svc.run_action(receipt["id"], "确认回执")
+        assert ok is not None, msg
+
+        award_svc, award = self._record_award()
+        confirmed, msg = award_svc.run_action(award["id"], "确认奖项")
+        assert confirmed is not None, msg
+        assert confirmed["status"] == "已确认"
+        snapshot = confirmed["record_decision_snapshot"]
+        assert snapshot["wind_value"] == 1.8
+        assert snapshot["wind_limit"] == 1.8
+        assert snapshot["score_value"] == "9.81"
+
+        # 之后上限改回 2.0：已颁发纪录奖仍可还原定案时的风速和适用上限
+        new_rule, _ = rule_svc.create_entry({"风速上限": "2.0"})
+        rule_svc.run_action(new_rule["id"], "确认规则")
+        assert WindRuleService.current_limit() == 2.0
+        stored = store.find("award", award["id"])
+        assert stored["record_decision_snapshot"]["wind_limit"] == 1.8
+        assert stored["record_decision_snapshot"]["wind_value"] == 1.8
+
+    def test_21_receipt_must_match_same_event_and_same_score(self, fresh_store):
+        from app.services.record_eligibility import evaluate_record_eligibility
+        from app.services.wind_receipt import WindReceiptService
+
+        self._publish_sprint_match()
+        self._confirm_score("9.81", "SCOR-981")
+
+        # 无法归到同一场次同一次成绩的回执不允许登记
+        receipt_svc = WindReceiptService()
+        bad, missing = receipt_svc.create_entry({
+            "关联场次": "男子100米",
+            "关联成绩": "SCOR-NOPE",
+            "风速读数": "0.9",
+        })
+        assert bad is None
+        assert "无法归到" in missing[0]
+
+        # 未确认的回执不算正式风速回执，核定仍要求补件
+        draft, missing = receipt_svc.create_entry({
+            "关联场次": "男子100米",
+            "关联成绩": "SCOR-981",
+            "风速读数": "0.9",
+        })
+        assert draft is not None, missing
+        decision = evaluate_record_eligibility("男子100米", "王飞人")
+        assert decision.eligible is None
+
+        ok, msg = receipt_svc.run_action(draft["id"], "确认回执")
+        assert ok is not None, msg
+        decision = evaluate_record_eligibility("男子100米", "王飞人")
+        assert decision.eligible is True
+        assert decision.wind_value == 0.9
+
+
+class RankAwardHelper:
+    """测试辅助：构造奖项服务。"""
+
+    @staticmethod
+    def create():
+        from app.services.award import AwardService
+        return AwardService()
